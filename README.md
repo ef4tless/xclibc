@@ -1,117 +1,232 @@
 # xclibc
-<img width="1026" height="342" alt="QQ_1764083944397" src="https://github.com/user-attachments/assets/24c68c42-5078-44fb-85e0-0ad564d6d17a" />
 
+一个在 CTF 用户态 pwn 场景中切换 ELF 所需 glibc 环境的工具。通过 `patchelf` 配置 interpreter、RUNPATH 或 replace-needed，并支持 libc 缓存下载、恢复和 Claude Code 自动环境配置。
 
-一个在CTF比赛中用于切换题目运行libc环境的工具，支持目前所有版本
+当前版本：**v1.9.0**。
 
-## 安装
-安装patchelf
+## 功能
+
+- 根据题目附带的 `libc.so.6` 识别精确 Ubuntu/glibc 版本与架构。
+- 使用匹配的 loader 和 libc patch 主程序，支持 amd64 与 i386。
+- 默认 RUNPATH 模式，也支持 `--replace-needed` 模式。
+- patch 前自动保存 `<elf>.bak`，可随时恢复主程序。
+- 管理 `glibc-all-in-one` 缓存，保留配套 `.debug` 调试符号。
+- 附带 `xclibc-pwn-env` Claude Code skill 和环境探测脚本。
+- v1.9.0 Release 提供本地整理出的 116 套 libc 缓存压缩包及 SHA-256 校验文件。
+
+> 仅适用于 Linux x86 glibc 用户态程序；不用于 kernel pwn、musl/Alpine、静态链接、ARM/AArch64 或浏览器/V8 环境。
+
+## 仓库结构
+
+```text
+xclibc                              主程序
+skills/xclibc-pwn-env/              Claude Code skill
+  SKILL.md
+  scripts/pwn_env_probe.sh          题目环境探测
+scripts/install.sh                  用户态安装工具与 skill
+scripts/install-libs.sh             Release libc 缓存下载、校验与安装
+scripts/pack-libs.sh                从本地缓存生成 Release 压缩包
+manifests/                          每个 Release 的版本与架构清单
+CHANGELOG.md                        更新日志
 ```
-sudo apt install patchelf
-```
 
-安装最新版的[glibc-all-in-one](https://github.com/matrix1001/glibc-all-in-one)，我建议你将其安装到`~`目录
+## 依赖
+
+主程序需要 Bash、patchelf、binutils（`readelf`、`strings`、`ar`）、`file`、`wget`、`bc` 等常见命令。下载 Release 缓存还需要 `curl` 或 `wget`、`tar`、`zstd` 和 `sha256sum`。
+
+Ubuntu/Debian 可安装主要依赖：
 
 ```bash
-git clone https://github.com/matrix1001/glibc-all-in-one
-cd glibc-all-in-one
-./update_list
+sudo apt update
+sudo apt install bash patchelf binutils file wget curl tar zstd bc coreutils findutils grep
 ```
 
-xclibc脚本配置
+`xclibc -d` 的列表展示还使用 `column`；如系统未提供，可安装 `bsdextrautils`。
+
+## 安装
+
+### 1. 获取仓库
 
 ```bash
 git clone https://github.com/ef4tless/xclibc.git
 cd xclibc
-sudo rm /usr/local/bin/xclibc
-sudo mv ./xclibc /usr/local/bin
-sudo chmod +x /usr/local/bin/xclibc
 ```
+
+### 2. 安装工具和 skill
+
+```bash
+./scripts/install.sh
+```
+
+默认安装到：
+
+- 命令：`~/.local/bin/xclibc`
+- skill：`~/.claude/skills/xclibc-pwn-env/`
+
+确保 `~/.local/bin` 在 `PATH` 中：
+
+```bash
+export PATH="$HOME/.local/bin:$PATH"
+xclibc -v
+```
+
+可通过 `--bin-dir`、`--skill-root` 修改安装位置。需要系统级命令时，也可手动执行：
+
+```bash
+sudo install -m 0755 ./xclibc /usr/local/bin/xclibc
+```
+
+### 3. 安装 libc 缓存
+
+安装工具、skill 和全部 Release 缓存：
+
+```bash
+./scripts/install.sh --with-libs
+```
+
+只安装 amd64 或 i386：
+
+```bash
+./scripts/install-libs.sh --arch amd64
+./scripts/install-libs.sh --arch i386
+```
+
+缓存默认合并到 `~/glibc-all-in-one/libs/`。可指定其他 `glibc-all-in-one` 目录：
+
+```bash
+./scripts/install-libs.sh --dest /path/to/glibc-all-in-one --arch all
+```
+
+安装器会逐个下载压缩包、验证对应的 `.sha256`，先解压到独立临时目录，再合并到缓存。完整缓存解压后约 3 GB，安装期间还会产生下载和解压临时文件，建议预留至少 8 GB 空间。**同名路径会被覆盖，有自定义缓存时请先备份。**
+
+如果需要 `-d` 的在线版本列表及更新功能，请同时保留上游项目文件：
+
+```bash
+git clone https://github.com/matrix1001/glibc-all-in-one.git ~/glibc-all-in-one
+cd ~/glibc-all-in-one
+./update_list
+```
+
+已经使用 `--with-libs` 时无需重复下载这 116 个缓存版本。
 
 ## 使用
 
-快速上手
-```bash
+```text
 xclibc [选项] [参数]
--s 查看libc文件的版本
--x 和 -c 是配置版本的主要功能
-e.g.
-➜  ~ xclibc -x ./main ./libc.so.6  读取版本自动配置
 
-➜  ~ xclibc -c ./main 2.35
-/home/ef4tless/glibc-all-in-one/libs/2.35-0ubuntu3_amd64
-/home/ef4tless/glibc-all-in-one/libs/2.35-0ubuntu3.3_i386
-/home/ef4tless/glibc-all-in-one/libs/2.35-0ubuntu3.3_amd64
-/home/ef4tless/glibc-all-in-one/libs/2.35-0ubuntu3_i386
-/home/ef4tless/glibc-all-in-one/libs/2.35-0ubuntu3.1_i386
-/home/ef4tless/glibc-all-in-one/libs/2.35-0ubuntu3.1_amd64
-Please specify the directory
-➜  ~ xclibc -c ./main 2.35 /home/ef4tless/glibc-all-in-one/libs/2.35-0ubuntu3.1_i386
-
--r 可以恢复原本的题目状态
-➜  ~ xclibc -r ./main
-[+]restore!
-
--d 主要是 glibc-all-in-one 的libc库管理
-➜  ~ xclibc -d
-[+]Select the version you want to download
-Blue is downloadable Green is already downloaded
-
-2.17-93ubuntu4_amd64    2.19-0ubuntu3_i386      2.19-0ubuntu6.4_amd64  ......
-➜  ~ xclibc -d  2.19-0ubuntu6.4_amd64
-
+-s <libc文件>                       查看 libc 精确版本
+-x [-n] <ELF> <libc文件>            根据 libc 自动配置运行环境
+-c [-n] <ELF> <大版本> [缓存目录]    查询或配置指定版本
+-d                                 列出可下载及已缓存版本
+-d <精确版本>                       下载指定 libc 和 debug 包
+-d all                             下载列表中的所有版本
+-d -r <精确版本>                    删除指定缓存
+-e <deb文件>                        将 libc/libc6-dbg deb 解包入库
+-r <ELF>                           从 <ELF>.bak 恢复主程序
+-h                                 显示帮助
+-v                                 显示版本
 ```
 
-详细参数
+`-n` 必须紧跟在 `-x` 或 `-c` 后，表示使用 replace-needed；默认使用 RUNPATH。
+
+### 根据题目 libc 自动配置
+
 ```bash
-xclibc [选项] [参数]
--s [libc文件] # 查看libc文件版本
--x [-n] [文件] [libc文件] # 一键给文件配置libc文件相应版本的环境（添加-n选项可以使用修改--replace-needed的方式实现）
--c [-n] [文件] [libc大版本号] [libc小版本环境路径] # 给文件配置指定的libc环境，输入大版本号后回车，可自由选择复制libc小版本环境路径（添加-n选项可以使用修改--replace-needed的方式实现）
--d [ENTER] 可以查看所有可下载的libc版本
-#  -d -r [version] 删除相应的libc版本库
-#  -d all 下载 glibc_all_in_one 最新的所有libc版本
-#  -d [version] 下载对应版本的libc
--e [deb包] # 解压相应的libc_deb包至glibc_all_in_one路径，通常一个版本需要解压一份本体deb和一份debug_deb包
--r [文件] # 恢复修改过的文件至初始状态
--h # 展示帮助提示
--v # 显示版本号
+xclibc -s ./libc.so.6
+xclibc -x ./main ./libc.so.6
 ```
 
-## 添加libc版本
+replace-needed 模式：
 
-可以在脚本头部数组中添加新的版本和下载链接，一个libc版本需要一份本体和debug版本共2份下载链接
+```bash
+xclibc -x -n ./main ./libc.so.6
+```
 
-例如：2.31-0ubuntu1_amd64版本需要，libc6_2.31-0ubuntu1_amd64.deb 和 libc6-dbg_2.31-0ubuntu1_amd64.deb
+### 查询并选择缓存
 
-![image](https://github.com/ef4tless/xclibc/assets/52035000/991fe00d-777d-4aeb-8320-7a6d8c822e9d)
+只给大版本时，`-c` 只列出匹配目录，不修改文件：
 
+```bash
+xclibc -c ./main 2.35
+```
 
-## 更新
-v1.8: 整合优化了代码(ai)，处理了在多个库依赖情况下的层次依赖patch，优化了下载libc的命令和表现效果
+确认精确版本后补上目录：
 
-v1.6: 修复了在下载2.39版本时获取不到debug信息的问题
+```bash
+xclibc -c ./main 2.35 \
+  "$HOME/glibc-all-in-one/libs/2.35-0ubuntu3.15_amd64"
+```
 
-v1.5: 修复了`xclibc -x -n`时出现的bug
+### 恢复
 
-v1.3: 更新了代码逻辑修复了一些bug，简化了操作，删除了-e功能，将下载所有的libc版本集成到了`-d -u`命令中
+```bash
+xclibc -r ./main
+```
 
-v1.0: 增加了旧的下架版本的匹配，现在-x功能能匹配更多的版本了，完善了-d libc包管理功能，优化了部分逻辑处理方式
+### 手动导入 deb
 
-v0.9: 添加了-d下载libc版本库的功能，修复了2.31-0ubuntu9.10_amd64/i386不能加载的问题
+通常一个版本需要分别导入 `libc6` 与 `libc6-dbg` 两个包：
 
-v0.7: 修复了一个bug，该bug曾导致2.31-0ubuntu9.9_amd64/i386 版本在加载后不能正常debug
+```bash
+xclibc -e ./libc6_2.35-0ubuntu3.15_amd64.deb
+xclibc -e ./libc6-dbg_2.35-0ubuntu3.15_amd64.deb
+```
 
-v0.5: 重定义了选项命令
+## v1.9.0 libc 缓存包
 
-v0.3: 添加了解压deb包的功能
+[v1.9.0 Release](https://github.com/ef4tless/xclibc/releases/tag/v1.9.0) 包含：
 
-## 警告
+| 附件 | 内容 |
+|---|---|
+| `xclibc-libs-v1.9.0-amd64.tar.zst` | 61 个 amd64 版本，约 645 MiB |
+| `xclibc-libs-v1.9.0-i386.tar.zst` | 55 个 i386 版本，约 441 MiB |
+| 对应的 `.sha256` | 各压缩包的 SHA-256 校验 |
+| `xclibc-libs-v1.9.0-manifest.tsv` | 精确版本、架构及所属压缩包清单 |
 
-这个脚本在patch过程中将会删除`/usr/lib/debug/.build/`，如果你介意这一点，请先备份本机文件。
+缓存覆盖 glibc 2.19–2.44，精确构建号以[版本清单](manifests/libs-v1.9.0.tsv)为准。压缩包保留 libc、配套 loader、其他 glibc 运行库、`.debug` 调试符号和相对软链接；不包含约 1.1 GB 的原始 deb 文件。
 
-## 最后
+也可以不使用安装器，下载后手动校验并解压到 `glibc-all-in-one` 根目录：
 
-如果你在使用脚本中遇到任何的问题，请尽快联系我。
+```bash
+cd /path/to/downloads
+sha256sum -c xclibc-libs-v1.9.0-amd64.tar.zst.sha256
+mkdir -p "$HOME/glibc-all-in-one"
+tar --zstd -xf xclibc-libs-v1.9.0-amd64.tar.zst \
+  -C "$HOME/glibc-all-in-one"
+```
 
-感谢cnitlrt师傅最初的脚本思路。
+压缩包内的顶层路径为 `libs/<精确版本>_<arch>/`，因此解压后即可被 xclibc 识别。i386 包同理。
+
+这些二进制及调试符号来自本地 `glibc-all-in-one` 缓存所对应的 Ubuntu glibc 软件包。也可以使用 `scripts/pack-libs.sh` 从自己的缓存重新生成附件：
+
+```bash
+./scripts/pack-libs.sh v1.9.0 "$HOME/glibc-all-in-one/libs" ./dist
+```
+
+输出目录必须为空，以避免覆盖已有文件。
+
+## Claude Code skill
+
+安装后，Claude Code 可在题目附带 libc 或给出 glibc 版本时调用 `xclibc-pwn-env`，完成探测、选择缓存、patch 和结果验证。
+
+也可直接运行探测脚本：
+
+```bash
+~/.claude/skills/xclibc-pwn-env/scripts/pwn_env_probe.sh /path/to/challenge
+```
+
+skill 中不包含本机密码、私有题目信息或写死的用户目录。不要在 skill、exp 或命令历史中保存认证信息。
+
+## 注意事项
+
+1. patch 会修改目标 ELF；主程序备份为 `<ELF>.bak`。RUNPATH 模式还可能修改缓存目录内依赖库的 RUNPATH，因此重要原始附件和自定义缓存应另行备份。
+2. 部分 glibc 版本的调试符号安装逻辑会删除并替换 `/usr/lib/debug/.build-id/`，可能触发 sudo。介意全局修改时请先备份，并在 gdb 中使用 `set debug-file-directory <缓存目录>/.debug` 代替全局符号安装。
+3. 不要用相近版本的 libc 代替题目 libc 计算偏移。仅有大版本相同并不意味着 Ubuntu 构建号、符号或堆行为一致。
+4. 对不可信 CTF 附件执行 `ldd` 或直接运行前，应按当前工作区要求进行隔离。
+5. `-c` 查询到候选目录后会返回 1，表示仍需补充目录参数；patch 成功和 `-v` 返回 0。
+
+## 更新与致谢
+
+详见 [CHANGELOG.md](CHANGELOG.md)。
+
+感谢 cnitlrt 师傅最初的脚本思路，以及 [glibc-all-in-one](https://github.com/matrix1001/glibc-all-in-one) 项目提供的 libc 管理方案。

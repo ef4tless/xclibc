@@ -1,0 +1,4 @@
+dist/
+*.bak
+.libc/
+.DS_Store

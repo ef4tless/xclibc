@@ -282,6 +282,7 @@ show_help() {
     echo "  -d <version>                      download specified libc"
     echo "  -d all                            download all libc versions"
     echo "  -d -r <version>                   remove specified libc version"
+    echo "  -e <deb>                          extract a libc deb into the cache"
     echo "  -r <elf>                          restore original ELF"
     echo "  -h                                display help"
     echo "  -v                                show version"
@@ -304,7 +305,7 @@ usage_extract() {
 }
 
 die() {
-  echo >&2 $1
+  printf '%s\n' "$1" >&2
   exit 1
 }
 
@@ -538,8 +539,15 @@ _xclibc_core() {
                     libs_present+=("$TARGET_DIR/$base")
                     # 去重：只对第一次出现的 base 设 RUNPATH / 打印
                     if [ -z "${rpath_patched[$base]}" ]; then
-                        echo -e "\033[32m[+] Found $base in $TARGET_DIR, set RUNPATH for it ...\033[0m"
-                        patchelf --set-rpath "$TARGET_DIR" "$TARGET_DIR/$base"
+                        case "$base" in
+                            libc.so.*|libc-*.so)
+                                echo -e "\033[32m[+] Found $base in $TARGET_DIR, keeping libc itself unchanged ...\033[0m"
+                                ;;
+                            *)
+                                echo -e "\033[32m[+] Found $base in $TARGET_DIR, set RUNPATH for it ...\033[0m"
+                                patchelf --set-rpath "$TARGET_DIR" "$TARGET_DIR/$base"
+                                ;;
+                        esac
                         rpath_patched[$base]=1
                     fi
                 else
@@ -576,8 +584,15 @@ _xclibc_core() {
                     else
                         # 同样用 rpath_patched 去重：次级依赖如果之前已经处理过，就不再打印/patch
                         if [ -z "${rpath_patched[$subbase]}" ]; then
-                            echo -e "\033[32m[+] Found $subbase in $TARGET_DIR (needed by $(basename "$so")), set RUNPATH for it ...\033[0m"
-                            patchelf --set-rpath "$TARGET_DIR" "$TARGET_DIR/$subbase"
+                            case "$subbase" in
+                                libc.so.*|libc-*.so)
+                                    echo -e "\033[32m[+] Found $subbase in $TARGET_DIR, keeping libc itself unchanged ...\033[0m"
+                                    ;;
+                                *)
+                                    echo -e "\033[32m[+] Found $subbase in $TARGET_DIR (needed by $(basename "$so")), set RUNPATH for it ...\033[0m"
+                                    patchelf --set-rpath "$TARGET_DIR" "$TARGET_DIR/$subbase"
+                                    ;;
+                            esac
                             rpath_patched[$subbase]=1
                         fi
                     fi
@@ -591,7 +606,8 @@ _xclibc_core() {
             return 1
         fi
 
-        die "[+] success"
+        printf '[+] success\n'
+        exit 0
     else
         # 有版本号但没给 TARGET_DIR：只打印匹配到的目录
         printf '%s\n' "$libc_dir"
@@ -665,10 +681,10 @@ download_libc_and_patch() {
 
     echo "  -> Location: $url"
     echo "  -> Downloading libc binary package"
-    if ! sudo wget "$url" -q -O "$LIBC_DIR/debs/$deb_name"; then
+    if ! wget "$url" -q -O "$LIBC_DIR/debs/$deb_name"; then
         url="$OLD_SOURCE/$deb_name"
         echo "  -> Fallback: $url"
-        sudo wget "$url" -q -O "$LIBC_DIR/debs/$deb_name" || die "Failed to download package from $url"
+        wget "$url" -q -O "$LIBC_DIR/debs/$deb_name" || die "Failed to download package from $url"
     fi
 
     echo "  -> Extracting libc binary package"
@@ -679,10 +695,10 @@ download_libc_and_patch() {
     # ------- 下载 libc debug 包 -------
     echo "  -> Location: $dbg_url"
     echo "  -> Downloading libc debug package"
-    if ! sudo wget "$dbg_url" -q -O "$LIBC_DIR/debs/$dbg_name"; then
+    if ! wget "$dbg_url" -q -O "$LIBC_DIR/debs/$dbg_name"; then
         dbg_url="$OLD_SOURCE/$dbg_name"
         echo "  -> Fallback: $dbg_url"
-        sudo wget "$dbg_url" -q -O "$LIBC_DIR/debs/$dbg_name" || die "Failed to download package from $dbg_url"
+        wget "$dbg_url" -q -O "$LIBC_DIR/debs/$dbg_name" || die "Failed to download package from $dbg_url"
     fi
 
     echo "  -> Extracting libc debug package"
@@ -807,7 +823,7 @@ download_url() {
     fi
     echo "  -> Location: $url"
     echo "  -> Downloading libc binary package"
-    sudo wget -c "$url" -O $LIBC_DIR/debs/$deb_name
+    wget -c "$url" -O $LIBC_DIR/debs/$deb_name
     echo "  -> Extracting libc binary package"
     mkdir $LIBC_DIR/libs/$id
     extract $LIBC_DIR/debs/$deb_name $LIBC_DIR/libs/$id
@@ -816,12 +832,13 @@ download_url() {
     # download debug info package
     echo "  -> Location: $dbg_url"
     echo "  -> Downloading libc debug package"
-    sudo wget -c "$dbg_url" -O $LIBC_DIR/debs/$dbg_name
+    wget -c "$dbg_url" -O $LIBC_DIR/debs/$dbg_name
     echo "  -> Extracting libc debug package"
     mkdir $LIBC_DIR/libs/$id/.debug
     extract $LIBC_DIR/debs/$dbg_name $LIBC_DIR/libs/$id/.debug
     echo "  -> Package saved to $LIBC_DIR/libs/$id/.debug"
-    die "[+]success"
+    printf '[+] success\n'
+    exit 0
 }
 
 download_old_libc(){
@@ -936,10 +953,10 @@ do
         fi
         if [[ $2 =~ $LIBC_DBG_PREFIX ]];then
             extract $2 $LIBC_DIR/libs/$fondername/.debug
-            sudo chmod 755 -R $LIBC_DIR/libs/$fondername/.debug
+            chmod 755 -R $LIBC_DIR/libs/$fondername/.debug
         else 
             extract $2 $LIBC_DIR/libs/$fondername
-            sudo chmod 755 -R $LIBC_DIR/libs/$fondername
+            chmod 755 -R $LIBC_DIR/libs/$fondername
         fi
         ;;
         r)
@@ -1009,12 +1026,12 @@ do
         fi
         ;;
         v)
-        echo "xclibc v1.8"
+        echo "xclibc v1.9.0"
         echo "------------------------"
         echo "|Update based on xclibc|"
-        echo "|Writen by E4L4        |"
+        echo "|Written by E4L4       |"
         echo "------------------------"
-        exit -1
+        exit 0
         ;;
         h)
         show_help
